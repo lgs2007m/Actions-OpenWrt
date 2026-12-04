@@ -75,7 +75,7 @@ jobs:
       with:
         # this might remove tools that are actually needed,
         # when set to "true" but frees about 6 GB
-        tool-cache: true
+        preinstalled-runtimes: true
         
         # all of these default to true, but feel free to set to
         # "false" if necessary for your workflow
@@ -185,6 +185,7 @@ jobs:
         mapfile -t devices < <(echo "$matched_lines" | sed -n 's/.*DEVICE_\([^=]*\)=y/\1/p')
         cd bin/targets/*/*
         rm -rf packages
+        rm -f *bl2.bin
         for val in "${devices[@]}"; do
                 echo "Processing device: $val"
                 for file in *"${val}"*; do
