@@ -18,6 +18,20 @@ on:
         description: 'Set LAN IP Address'
         required: true
         default: '192.168.6.1'
+      UBI:
+        description: 'Choose UBI Size'
+        required: true
+        default: 'UBI-119.5MB'
+        type: choice
+        options:
+        - UBI-119.5MB
+        - UBI-247.5MB
+        - UBI-503.5MB
+      DOCKERMAN:
+        description: 'Build luci-app-dockerman'
+        required: true
+        default: false
+        type: boolean
       Default_Theme:
         description: 'Manually Set Default Theme'
         required: true
@@ -37,7 +51,9 @@ env:
   REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-6.6
   REPO_BRANCH: mt798x-mt799x-6.6-mtwifi
   FEEDS_CONF: padavanonly-24.10/TP-Link-TL-7DR7299/feeds.conf.default
-  CONFIG_FILE: padavanonly-24.10/TP-Link-TL-7DR7299/.mtwifi-cfg.config
+  CONFIG_FILE_128M: padavanonly-24.10/TP-Link-TL-7DR7299/128M.mtwifi-cfg.config
+  CONFIG_FILE_256M: padavanonly-24.10/TP-Link-TL-7DR7299/256M.mtwifi-cfg.config
+  CONFIG_FILE_512M: padavanonly-24.10/TP-Link-TL-7DR7299/512M.mtwifi-cfg.config
   DIY_P1_SH: padavanonly-24.10/TP-Link-TL-7DR7299/diy-part1.sh
   DIY_P2_SH: padavanonly-24.10/TP-Link-TL-7DR7299/diy-part2.sh
   SSH_ACTIONS: false
@@ -109,7 +125,19 @@ jobs:
 
     - name: 加载config
       run: |
-        [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
+        UBI_SIZE="${{ github.event.inputs.UBI }}"
+        case "$UBI_SIZE" in
+                "UBI-119.5MB") CONFIG_FILE="${{ env.CONFIG_FILE_128M }}" ;;
+                "UBI-247.5MB") CONFIG_FILE="${{ env.CONFIG_FILE_256M }}" ;;
+                "UBI-503.5MB") CONFIG_FILE="${{ env.CONFIG_FILE_512M }}" ;;
+                *) echo "unknown UBI input: $UBI_SIZE"; exit 1 ;;
+        esac
+        if [ ! -e "$CONFIG_FILE" ]; then
+                echo "config file not found: $CONFIG_FILE"
+                exit 1
+        fi
+        cp "$CONFIG_FILE" openwrt/.config
+        echo "Loaded config: $CONFIG_FILE"
 
     - name: 设置LAN IP地址（路由器登录地址）
       run: |
@@ -124,6 +152,35 @@ jobs:
         else
             echo "Invalid IP address, use default."
         fi
+
+    - name: 设置DTS中ubi分区大小
+      run: |
+        cd openwrt
+        DTS_FILE=$(find target/linux/mediatek -name "mt7988a-tplink-tl-7dr7299-v1.dts" | head -n 1)
+        if [ -z "$DTS_FILE" ]; then
+                echo "DTS file not found"
+                exit 1
+        fi
+        echo "DTS_FILE=$DTS_FILE"
+
+        if ! grep -q 'partition@880000' "$DTS_FILE"; then
+                echo "partition@880000 not found in $DTS_FILE"
+                exit 1
+        fi
+
+        UBI_SIZE="${{ github.event.inputs.UBI }}"
+        case "$UBI_SIZE" in
+                "UBI-119.5MB") echo "default, no change" ;;
+                "UBI-247.5MB")
+                        sed -i 's/reg = <0x880000 0x[0-9a-fA-F]*>;/reg = <0x880000 0xf780000>;/' "$DTS_FILE"
+                        ;;
+                "UBI-503.5MB")
+                        sed -i 's/reg = <0x880000 0x[0-9a-fA-F]*>;/reg = <0x880000 0x1f780000>;/' "$DTS_FILE"
+                        ;;
+        esac
+
+        echo "--- after patch ---"
+        grep -A2 'partition@880000' "$DTS_FILE" | grep 'reg ='
 
     - name: 设置默认主题
       run: |
@@ -144,6 +201,13 @@ jobs:
         chmod +x package/base-files/files/etc/uci-defaults/99-set-default-theme
         echo "Default theme set to: $THEME_NAME"
         cat package/base-files/files/etc/uci-defaults/99-set-default-theme
+
+    - name: 编译dockerman
+      if: github.event.inputs.DOCKERMAN == 'true'
+      run: |
+        cd openwrt
+        sed -i '/CONFIG_PACKAGE_luci-app-dockerman/d' .config
+        echo "CONFIG_PACKAGE_luci-app-dockerman=y" >> .config
 
     - name: SSH链接管理
       uses: P3TERX/ssh2actions@v1.0.0
@@ -169,6 +233,24 @@ jobs:
         make -j$(nproc) || make -j1 || make -j1 V=s
         sed -n '/lan)/,/addr_offset++/ s/.*${ipaddr:-"\([0-9.]\+\)"}.*/\1/p' package/base-files/files/bin/config_generate | tail -n 1 > IP_ADDR
         [ -s IP_ADDR ] && echo "IP_ADDR=$(cat IP_ADDR)" >> $GITHUB_ENV
+        DTS_FILE=$(find target/linux/mediatek -name "mt7988a-tplink-tl-7dr7299-v1.dts" | head -n 1)
+        UBI_REG=$(grep -A2 'partition@880000' "$DTS_FILE" | grep -oP 'reg = <0x880000 \K0x[0-9a-fA-F]+')
+        if [ -z "$UBI_REG" ]; then
+                echo "partition@880000 reg not found in $DTS_FILE"
+                exit 1
+        fi
+        echo "current ubi reg = $UBI_REG"
+        case "$UBI_REG" in
+                "0x7780000")  echo "UBI_SIZE=" >> $GITHUB_ENV ;;
+                "0xf780000")  echo "UBI_SIZE=-ubi247.5M" >> $GITHUB_ENV ;;
+                "0x1f780000") echo "UBI_SIZE=-ubi503.5M" >> $GITHUB_ENV ;;
+                *)            echo "unknown UBI_REG=$UBI_REG in $DTS_FILE"; exit 1 ;;
+        esac
+        if grep -q 'CONFIG_PACKAGE_luci-app-dockerman=y' .config; then
+                echo "BUILD_DOCKERMAN=-docker" >> $GITHUB_ENV
+        else
+                echo "BUILD_DOCKERMAN=" >> $GITHUB_ENV
+        fi
         echo "FILE_DATE=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_ENV
         echo "status=success" >> $GITHUB_OUTPUT
 
@@ -191,7 +273,7 @@ jobs:
                 for file in *"${val}"*; do
                         if [ -f "$file" ]; then
                                 suffix="${file#*${val}}"
-                                new_name="${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${val}${suffix}"
+                                new_name="${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${val}${{ env.UBI_SIZE }}${{ env.BUILD_DOCKERMAN }}${suffix}"
                                 mv "$file" "$new_name"
                                 echo "  Renamed: $file -> $new_name"
                         fi
@@ -204,7 +286,7 @@ jobs:
       uses: actions/upload-artifact@main
       if: steps.organize.outputs.status == 'success' && !cancelled()
       with:
-        name: ${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}
+        name: ${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}${{ env.UBI_SIZE }}${{ env.BUILD_DOCKERMAN }}
         path: ${{ env.FIRMWARE }}
 
     - name: 生成固件Release标签
@@ -215,7 +297,15 @@ jobs:
         echo "- 使用源码：${{ env.REPO_URL }}" >> release.txt
         echo "- 使用分支：${{ env.REPO_BRANCH }}" >> release.txt
         echo "- 登录地址：${{ env.IP_ADDR }}" >> release.txt
-        echo "release_tag=${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}" >> $GITHUB_OUTPUT
+        case "${{ env.UBI_SIZE }}" in
+                "")           echo "- ubi分区大小：119.5M（默认）" >> release.txt ;;
+                "-ubi247.5M") echo "- ubi分区大小：247.5M" >> release.txt ;;
+                "-ubi503.5M") echo "- ubi分区大小：503.5M" >> release.txt ;;
+        esac
+        if [[ "${{ env.BUILD_DOCKERMAN }}" == '-docker' ]]; then
+                echo "- 已编译luci-app-dockerman" >> release.txt
+        fi
+        echo "release_tag=${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}${{ env.UBI_SIZE }}${{ env.BUILD_DOCKERMAN }}" >> $GITHUB_OUTPUT
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: 发布固件至Release
@@ -225,6 +315,6 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         files: ${{ env.FIRMWARE }}/*
-        name: ${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}
+        name: ${{ env.FILE_DATE }}-${{ env.OPENWRT_NAME }}-${{ env.UPLOAD_TAG_NAME }}${{ env.UBI_SIZE }}${{ env.BUILD_DOCKERMAN }}
         tag_name: ${{ steps.tag.outputs.release_tag }}
         body_path: release.txt
