@@ -9,6 +9,8 @@
 # File name: diy-part2.sh
 # Description: OpenWrt DIY script part 2 (After ./scripts/feeds update -a, Before ./scripts/feeds install -a)
 #
+##-----Disable cgroup v1 for dockerd------
+sed -i '/select PACKAGE_cgroupfs-mount/d' feeds/packages/utils/dockerd/Config.in
 
 rm -rf feeds/packages/net/open-app-filter
 git clone https://github.com/destan19/OpenAppFilter package/OpenAppFilter
