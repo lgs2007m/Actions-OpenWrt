@@ -48,7 +48,7 @@ env:
   ##手动设置上传时候的打包名称和tag名称UPLOAD_TAG_NAME
   OPENWRT_NAME: padavanonly-24.10
   UPLOAD_TAG_NAME: tplink_tl-7dr7299-v1
-  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-6.6
+  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-mtwifi
   REPO_BRANCH: mt798x-mt799x-6.6-mtwifi
   FEEDS_CONF: padavanonly-24.10/TP-Link-TL-7DR7299/feeds.conf.default
   CONFIG_FILE_128M: padavanonly-24.10/TP-Link-TL-7DR7299/128M.mtwifi-cfg.config
